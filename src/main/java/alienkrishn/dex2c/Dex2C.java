@@ -54,7 +54,7 @@ public final class Dex2C implements Callable<Integer> {
             description = "Allow the .* catch-all rule (not recommended).")
     private boolean allowGlobal;
 
-    @Option(names = "--skip-synthetic", description = "Skip synthetic methods.")
+    @Option(names = "--skip-synthetic", description = "Skip synthetic methods (default: convert them).")
     private boolean skipSynthetic;
 
     @Option(names = "--no-build", description = "Only generate the native sources.")
@@ -86,11 +86,33 @@ public final class Dex2C implements Callable<Integer> {
     @Option(names = "--api", paramLabel = "LEVEL", description = "Minimum Android api (default: 24).")
     private int api = 24;
 
-    @Option(names = "--sdk", paramLabel = "DIR", description = "Android SDK directory.")
-    private File sdk;
+    @Option(names = "--ollvm", description = "Enable OLLVM passes (flattening,bcf,substitution) on generated native code.")
+    private boolean ollvm;
+
+    @Option(names = "--ollvm-seed", paramLabel = "N",
+            description = "Seed for OLLVM passes (default: hash of input apk name).")
+    private Long ollvmSeed;
+
+    @Option(names = "--pack-native", description = "Encrypt the built .so on disk and decrypt to memory at load.")
+    private boolean packNative;
+
+    @Option(names = "--pre-r8",
+            description = "Reminder: run R8 BEFORE dex2c and pass the R8 output as -a. Needed when using --dynamic-register so names match.")
+    private boolean preR8;
+
+    @Option(names = "--report-json", paramLabel = "FILE",
+            description = "Write JSON report of converted vs left-in-DEX methods.")
+    private File reportJson;
+
+    @Option(names = "--verify", description = "Fail if any filtered method still has a real body in the output DEX.")
+    private boolean verify;
 
     @Option(names = "--ndk", paramLabel = "DIR", description = "Android NDK directory.")
     private File ndk;
+
+    @Option(names = "--llvm", paramLabel = "DIR",
+            description = "LLVM/clang dir containing bin/clang for --ollvm (default: $PREFIX/opt/ollvm-termux).")
+    private File llvm;
 
     @Option(names = "--cmake", paramLabel = "FILE", description = "cmake executable.")
     private File cmake;
@@ -137,13 +159,19 @@ public final class Dex2C implements Callable<Integer> {
             options.abis.addAll(abis);
             options.ignoreUnsupportedAbis = ignoreUnsupportedAbis;
             options.api = api;
-            options.sdk = sdk;
             options.ndk = ndk;
             options.cmake = cmake;
             options.sourceDir = sourceDir;
             options.projectArchive = projectArchive;
             options.keepWork = keepWork;
             options.customLoader = customLoader;
+            options.ollvm = ollvm;
+            options.ollvmSeed = ollvmSeed;
+            options.packNative = packNative;
+            options.preR8 = preR8;
+            options.reportJson = reportJson;
+            options.verify = verify;
+            options.llvm = llvm;
             if (!customLoader.contains(".") || customLoader.startsWith(".")) {
                 throw new Dex2CException("The loader class must be fully qualified");
             }

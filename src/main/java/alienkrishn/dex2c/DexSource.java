@@ -6,10 +6,12 @@ final class DexSource {
 
     private final String entryName;
     private final DexFile dexFile;
+    private final byte[] bytes;
 
-    DexSource(String entryName, DexFile dexFile) {
+    DexSource(String entryName, DexFile dexFile, byte[] bytes) {
         this.entryName = entryName;
         this.dexFile = dexFile;
+        this.bytes = bytes;
     }
 
     String entryName() {
@@ -18,5 +20,9 @@ final class DexSource {
 
     DexFile dexFile() {
         return dexFile;
+    }
+
+    byte[] bytes() {
+        return bytes;
     }
 }

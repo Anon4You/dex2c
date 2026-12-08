@@ -5,21 +5,20 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 /**
- * Locates the Android SDK, NDK and cmake, then builds one ABI.
+ * Locates the Android NDK and cmake, then builds one ABI.
  */
 final class Toolchain {
 
-    private final File sdk;
     private final File ndk;
-    private final File cmake;
+    private final String cmake;
 
-    private Toolchain(File sdk, File ndk, File cmake) {
-        this.sdk = sdk;
+    private Toolchain(File ndk, String cmake) {
         this.ndk = ndk;
         this.cmake = cmake;
     }
@@ -28,14 +27,9 @@ final class Toolchain {
         return ndk;
     }
 
-    File sdk() {
-        return sdk;
-    }
-
-    static Toolchain locate(File sdkOption, File ndkOption, File cmakeOption) {
-        File sdk = sdkOption != null ? sdkOption : defaultSdk();
-        File ndk = ndkOption != null ? ndkOption : defaultNdk(sdk);
-        File cmake = cmakeOption != null ? cmakeOption : defaultCmake(sdk);
+    static Toolchain locate(File ndkOption, File cmakeOption) {
+        File ndk = ndkOption != null ? ndkOption : defaultNdk();
+        File cmake = cmakeOption != null ? cmakeOption : findOnPath("cmake");
 
         if (ndk == null || !new File(ndk, "build/cmake/android.toolchain.cmake").isFile()) {
             throw new Dex2CException("Android NDK not found. Set ANDROID_NDK_HOME or pass --ndk.");
@@ -43,22 +37,12 @@ final class Toolchain {
         if (cmake == null) {
             throw new Dex2CException("cmake not found. Install cmake or pass --cmake.");
         }
-        Log.debug("SDK: " + (sdk == null ? "(none)" : sdk));
+        String cmakeCmd = cmake.getAbsolutePath();
         Log.debug("NDK: " + ndk);
-        Log.debug("cmake: " + cmake);
-        return new Toolchain(sdk, ndk, cmake);
+        Log.debug("cmake: " + cmakeCmd);
+        return new Toolchain(ndk, cmakeCmd);
     }
 
-    private static File defaultSdk() {
-        for (String name : new String[]{"ANDROID_HOME", "ANDROID_SDK_ROOT"}) {
-            String value = System.getenv(name);
-            if (value != null && !value.isBlank()) {
-                return new File(value);
-            }
-        }
-        File termux = new File(termuxPrefix(), "opt/android-sdk");
-        return termux.isDirectory() ? termux : null;
-    }
 
     private static String termuxPrefix() {
         String prefix = System.getenv("PREFIX");
@@ -67,21 +51,11 @@ final class Toolchain {
                 : prefix;
     }
 
-    static File defaultNdk(File sdk) {
+    static File defaultNdk() {
         for (String name : new String[]{"ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"}) {
             String value = System.getenv(name);
             if (value != null && !value.isBlank()) {
                 return new File(value);
-            }
-        }
-        if (sdk != null) {
-            File latest = latestDirectory(new File(sdk, "ndk"));
-            if (latest != null) {
-                return latest;
-            }
-            File sibling = new File(sdk.getParentFile(), "android-ndk");
-            if (new File(sibling, "source.properties").isFile()) {
-                return sibling;
             }
         }
         File termux = new File(termuxPrefix(), "opt/android-ndk");
@@ -92,54 +66,7 @@ final class Toolchain {
         return null;
     }
 
-    static File defaultCmake(File sdk) {
-        if (sdk != null) {
-            for (File root : new File[]{new File(sdk, "cmake"),
-                    new File(sdk.getParentFile(), "android-cmake")}) {
-                File latest = latestDirectory(root);
-                if (latest != null) {
-                    File bin = new File(latest, "bin/cmake");
-                    if (bin.isFile()) {
-                        return bin;
-                    }
-                }
-            }
-        }
-        return findOnPath("cmake");
-    }
 
-    private static File latestDirectory(File root) {
-        File[] files = root.listFiles();
-        if (files == null) {
-            return null;
-        }
-        return Arrays.stream(files)
-                .filter(File::isDirectory)
-                .max((a, b) -> compareVersions(a.getName(), b.getName()))
-                .orElse(null);
-    }
-
-    private static int compareVersions(String first, String second) {
-        String[] a = first.split("[^0-9]+");
-        String[] b = second.split("[^0-9]+");
-        int count = Math.min(a.length, b.length);
-        for (int i = 0; i < count; i++) {
-            int left = parseNumber(a[i]);
-            int right = parseNumber(b[i]);
-            if (left != right) {
-                return Integer.compare(left, right);
-            }
-        }
-        return Integer.compare(a.length, b.length);
-    }
-
-    private static int parseNumber(String value) {
-        try {
-            return value.isEmpty() ? 0 : Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            return 0;
-        }
-    }
 
     private static File findOnPath(String name) {
         String path = System.getenv("PATH");
@@ -155,14 +82,90 @@ final class Toolchain {
         return null;
     }
 
-    File build(File projectDir, File outputDir, String abi, int api) {
+    static File defaultLlvm() {
+        File base = new File(termuxPrefix(), "opt/ollvm-termux");
+        File[] versions = base.listFiles(File::isDirectory);
+        if (versions == null) {
+            return null;
+        }
+        Arrays.sort(versions, java.util.Comparator.comparing(File::getName).reversed());
+        for (File version : versions) {
+            if (new File(version, "bin/clang").isFile()) {
+                return version;
+            }
+        }
+        return null;
+    }
+
+    private File writeOllvmToolchain(File projectDir, File llvm) throws IOException {
+        File resourceDir = ndkClangResourceDir();
+        if (resourceDir == null) {
+            throw new IOException("cannot find NDK clang resource dir");
+        }
+        File file = new File(projectDir.getParentFile(), "ollvm-toolchain.cmake");
+        String content = "include(\""
+                + new File(ndk, "build/cmake/android.toolchain.cmake").getAbsolutePath() + "\")\n"
+                + "set(CMAKE_C_COMPILER \"" + new File(llvm, "bin/clang").getAbsolutePath() + "\")\n"
+                + "set(CMAKE_CXX_COMPILER \"" + new File(llvm, "bin/clang++").getAbsolutePath() + "\")\n"
+                + "set(CMAKE_C_FLAGS \"-resource-dir=" + resourceDir.getAbsolutePath()
+                + " ${CMAKE_C_FLAGS}\")\n"
+                + "set(CMAKE_CXX_FLAGS \"-resource-dir=" + resourceDir.getAbsolutePath()
+                + " ${CMAKE_CXX_FLAGS}\")\n";
+        Files.writeString(file.toPath(), content, StandardCharsets.UTF_8);
+        return file;
+    }
+
+    private File ndkClangResourceDir() {
+        File prebuilt = new File(ndk, "toolchains/llvm/prebuilt");
+        File[] roots = prebuilt.listFiles();
+        if (roots == null) {
+            return null;
+        }
+        String host = System.getProperty("os.arch").contains("aarch64")
+                ? "linux-arm64" : "linux-x86_64";
+        Arrays.sort(roots, (a, b) -> Boolean.compare(
+                b.getName().equals(host), a.getName().equals(host)));
+        for (File root : roots) {
+            File clangLib = new File(root, "lib/clang");
+            File[] versions = clangLib.listFiles(File::isDirectory);
+            if (versions == null) {
+                continue;
+            }
+            for (File version : versions) {
+                if (new File(version, "include").isDirectory()) {
+                    return version;
+                }
+            }
+        }
+        return null;
+    }
+
+    File build(File projectDir, File outputDir, String abi, int api, Pipeline.Options options) {
         File buildDir = new File(projectDir.getParentFile(), "build-" + abi);
         boolean ninja = findOnPath("ninja") != null;
+        File toolchainFile = new File(ndk, "build/cmake/android.toolchain.cmake");
+        if (options != null && options.ollvm) {
+            File llvm = options.llvm != null ? options.llvm : defaultLlvm();
+            if (llvm != null && new File(llvm, "bin/clang").isFile()
+                    && new File(llvm, "bin/clang++").isFile()) {
+                try {
+                    toolchainFile = writeOllvmToolchain(projectDir, llvm);
+                    Log.debug("OLLVM clang: " + llvm);
+                } catch (IOException e) {
+                    Log.warn("Cannot prepare OLLVM toolchain (" + e.getMessage()
+                            + "); using NDK clang.");
+                }
+            } else {
+                Log.warn("OLLVM clang not found"
+                        + (llvm == null ? " (install ollvm-termux or pass --llvm)" : ": " + llvm)
+                        + "; using NDK clang.");
+            }
+        }
         List<String> configure = new ArrayList<>(Arrays.asList(
-                cmake.getAbsolutePath(),
+                cmake,
                 "-S", projectDir.getAbsolutePath(),
                 "-B", buildDir.getAbsolutePath(),
-                "-DCMAKE_TOOLCHAIN_FILE=" + new File(ndk, "build/cmake/android.toolchain.cmake"),
+                "-DCMAKE_TOOLCHAIN_FILE=" + toolchainFile,
                 "-DANDROID_ABI=" + abi,
                 "-DANDROID_PLATFORM=android-" + api,
                 "-DANDROID_STL=c++_static",
@@ -175,7 +178,7 @@ final class Toolchain {
         run(configure, projectDir);
 
         List<String> build = Arrays.asList(
-                cmake.getAbsolutePath(), "--build", buildDir.getAbsolutePath(),
+                cmake, "--build", buildDir.getAbsolutePath(),
                 "--parallel", String.valueOf(Math.max(1,
                 Runtime.getRuntime().availableProcessors() - 1)));
         run(build, projectDir);

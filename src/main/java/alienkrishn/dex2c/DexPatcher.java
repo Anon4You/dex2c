@@ -67,13 +67,36 @@ final class DexPatcher {
         Map<String, byte[]> output = new LinkedHashMap<>();
         boolean loaderAdded = false;
         for (DexSource source : dexes) {
-            List<ImmutableClassDef> classes = new ArrayList<>();
+            boolean needsWrite = false;
+            if (createLoader && !loaderAdded && output.isEmpty()) needsWrite = true; // may add loader
             for (ClassDef classDef : source.dexFile().getClasses()) {
                 boolean isApp = classDef.getType().equals(appClass);
-                classes.add(rebuild(classDef, compiled, isApp, libraryName));
-                if (isApp) {
-                    loaderAdded = true;
+                if (isApp) { needsWrite = true; break; }
+                for (Method m : classDef.getMethods()) {
+                    String key = Types.descriptor(m.getDefiningClass(), m.getName(), m.getParameterTypes(), m.getReturnType());
+                    if (compiled.contains(key)) { needsWrite = true; break; }
                 }
+                if (needsWrite) break;
+            }
+            if (!needsWrite) {
+                // keep original bytes untouched to avoid dexlib2 re-encode issues
+                output.put(source.entryName(), sourceBytes(source));
+                continue;
+            }
+            List<ClassDef> classes = new ArrayList<>();
+            for (ClassDef classDef : source.dexFile().getClasses()) {
+                boolean isApp = classDef.getType().equals(appClass);
+                boolean hasCompiled = false;
+                for (Method m : classDef.getMethods()) {
+                    String key = Types.descriptor(m.getDefiningClass(), m.getName(), m.getParameterTypes(), m.getReturnType());
+                    if (compiled.contains(key)) { hasCompiled = true; break; }
+                }
+                if (isApp || hasCompiled) {
+                    classes.add(rebuild(classDef, compiled, isApp, libraryName));
+                } else {
+                    classes.add(classDef);
+                }
+                if (isApp) loaderAdded = true;
             }
             if (createLoader && !loaderAdded && output.isEmpty()) {
                 classes.add(loaderClass(appClass, libraryName));
@@ -96,7 +119,7 @@ final class DexPatcher {
             instanceFields.add(ImmutableField.of(field));
         }
 
-        List<ImmutableMethod> direct = new ArrayList<>();
+        List<Method> direct = new ArrayList<>();
         boolean hasClinit = false;
         for (Method method : classDef.getDirectMethods()) {
             if (isApp && "<clinit>".equals(method.getName())) {
@@ -110,7 +133,7 @@ final class DexPatcher {
                     AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(),
                     Set.of(), Set.of(), prependLibraryLoad(null, libraryName)));
         }
-        List<ImmutableMethod> virtual = new ArrayList<>();
+        List<Method> virtual = new ArrayList<>();
         for (Method method : classDef.getVirtualMethods()) {
             virtual.add(transform(method, compiled, isApp, libraryName));
         }
@@ -128,7 +151,7 @@ final class DexPatcher {
                 virtual);
     }
 
-    private static ImmutableMethod transform(Method method, Set<String> compiled,
+    private static Method transform(Method method, Set<String> compiled,
                                              boolean isApp, String libraryName) {
         String key = Types.descriptor(method.getDefiningClass(), method.getName(),
                 method.getParameterTypes(), method.getReturnType());
@@ -157,7 +180,7 @@ final class DexPatcher {
                     prependLibraryLoad(method.getImplementation(), libraryName));
         }
 
-        return ImmutableMethod.of(method);
+        return method;
     }
 
     private static ImmutableMethodImplementation prependLibraryLoad(MethodImplementation original,
@@ -249,7 +272,11 @@ final class DexPatcher {
         return candidate;
     }
 
-    private static byte[] write(DexSource source, List<ImmutableClassDef> classes)
+    private static byte[] sourceBytes(DexSource source) {
+        return source.bytes();
+    }
+
+    private static byte[] write(DexSource source, List<? extends ClassDef> classes)
             throws IOException {
         ImmutableDexFile dex = new ImmutableDexFile(source.dexFile().getOpcodes(), classes);
         File temporary = File.createTempFile("dex2c-", ".dex");

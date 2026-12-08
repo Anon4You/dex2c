@@ -35,7 +35,7 @@ final class NativeProject {
         this.ncDir = ncDir;
     }
 
-    static NativeProject create(File workDir) throws IOException {
+    static NativeProject create(File workDir, Pipeline.Options options) throws IOException {
         File root = new File(workDir, "native");
         File nc = new File(root, "nc");
         if (!nc.mkdirs() && !nc.isDirectory()) {
@@ -53,7 +53,32 @@ final class NativeProject {
         }
         NativeProject project = new NativeProject(root, nc);
         project.writeDummyDynamicRegister();
+        project.applyOptions(options);
         return project;
+    }
+
+    private void applyOptions(Pipeline.Options options) throws IOException {
+        if (options == null) return;
+        if (options.ollvm) {
+            long seed = options.ollvmSeed != null ? options.ollvmSeed
+                    : (options.input == null ? 0 : options.input.getName().hashCode());
+            String unsignedSeed = Long.toUnsignedString(seed);
+            File cmake = new File(root, "CMakeLists.txt");
+            String c = Files.readString(cmake.toPath(), StandardCharsets.UTF_8);
+            if (!c.contains("OLLVM_SOURCES")) {
+                c = c.replace("target_compile_options(dex2c PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)",
+                        "target_compile_options(dex2c PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden"
+                                + " -DAY_OBFUSCATE_KEY=" + unsignedSeed + "ULL)");
+                c += "\nfile(GLOB OLLVM_SOURCES CONFIGURE_DEPENDS"
+                        + " \"${CMAKE_CURRENT_SOURCE_DIR}/nc/Java_*.cpp\")\n"
+                        + "set_source_files_properties(${OLLVM_SOURCES} PROPERTIES COMPILE_OPTIONS"
+                        + " \"-mllvm=-enable-obfuscation"
+                        + ";-mllvm=-obf-all=flattening,bcf,substitution"
+                        + ";-mllvm=-obf-seed=" + unsignedSeed + "\")\n";
+                Files.writeString(cmake.toPath(), c, StandardCharsets.UTF_8);
+            }
+            Log.warn("OLLVM enabled (seed=" + seed + ").");
+        }
     }
 
     private void writeDummyDynamicRegister() throws IOException {

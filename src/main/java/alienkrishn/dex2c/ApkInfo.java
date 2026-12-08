@@ -82,7 +82,7 @@ final class ApkInfo {
         for (DexEntry entry : entries) {
             DexBackedDexFile dex = DexBackedDexFile.fromInputStream(
                     Opcodes.getDefault(), new ByteArrayInputStream(entry.bytes()));
-            out.add(new DexSource(entry.name(), dex));
+            out.add(new DexSource(entry.name(), dex, entry.bytes()));
         }
         return out;
     }
